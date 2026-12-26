@@ -3,6 +3,7 @@ import 'package:carousel_slider/carousel_slider.dart';
 import 'package:dpad/dpad.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sparrow/features/continue_watching/data/continue_watching_item.dart';
 import 'package:sparrow/features/continue_watching/providers/continue_watching_provider.dart';
 import 'package:sparrow/features/home%20page/providers/movieProvider.dart';
 import 'package:sparrow/navigation/main_shell_scaffold.dart';
@@ -436,7 +437,17 @@ class _LayeredMovieCard extends ConsumerWidget {
                           ),
                           label: Text(
                             ref.watch(hasPlaybackProgressProvider(
-                              item.isTvShow ? 'tv_${item.id}_s1_e1' : 'movie_${item.id}',
+                              item.isTvShow
+                                  ? ContinueWatchingItem.compositeKey(
+                                      'tv',
+                                      item.id,
+                                      season: 1,
+                                      episode: 1,
+                                    )
+                                  : ContinueWatchingItem.compositeKey(
+                                      'movie',
+                                      item.id,
+                                    ),
                             ))
                                 ? 'Resume'
                                 : 'Watch Now',

@@ -7,8 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+// ignore: depend_on_referenced_packages
+import 'package:material_ui/material_ui.dart' as mui;
 import 'package:sparrow/features/continue_watching/data/continue_watching_item.dart';
+import 'package:sparrow/features/continue_watching/data/continue_watching_repository.dart';
 import 'package:sparrow/features/continue_watching/providers/continue_watching_provider.dart';
+import 'package:sparrow/features/watchlist/data/watchlist_repository.dart';
+import 'package:sparrow/features/watchlist/providers/watchlist_provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../shared/media_item.dart';
 import '../../../shared/responsive_utils.dart';
@@ -53,7 +58,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _controlsVisible = true;
   StreamSubscription<bool>? _controlsVisibilitySubscription;
   StreamResolutionNotifier? _streamResolutionNotifier;
+  ContinueWatchingRepository? _continueWatchingRepo;
+  WatchlistRepository? _watchlistRepo;
+  bool _hasRemovedCompletedFromWatchlist = false;
   int _playbackSessionToken = 0;
+  int? _lastHandledFailureToken;
   ResolvedSource? _activeSource;
 
   // Playback monitoring and recovery state
@@ -107,6 +116,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _streamResolutionNotifier = ref.read(
       streamResolutionControllerProvider.notifier,
     );
+    try {
+      _continueWatchingRepo = ref.read(continueWatchingRepositoryProvider);
+    } catch (_) {}
+    try {
+      _watchlistRepo = ref.read(watchlistRepositoryProvider);
+    } catch (_) {}
     _lockLandscape();
     _setupPlayerController();
     _loadSavedResumePosition();
@@ -128,14 +143,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   void _loadSavedResumePosition() {
     try {
-      final repo = ref.read(continueWatchingRepositoryProvider);
-      repo.clearRecentlyRemoved(
-        ContinueWatchingItem.compositeKey(
-          _context.type,
-          _context.tmdbId,
-          season: _context.season,
-          episode: _context.episode,
-        ),
+      final repo =
+          _continueWatchingRepo ??
+          (mounted ? ref.read(continueWatchingRepositoryProvider) : null);
+      if (repo == null) return;
+      final key = ContinueWatchingItem.compositeKey(
+        _context.type,
+        _context.tmdbId,
+        season: _context.season,
+        episode: _context.episode,
       );
       final savedItem = repo.getItemForContext(_context);
       if (savedItem != null && savedItem.positionMs > 0) {
@@ -143,6 +159,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           _savedResumePosition = Duration(milliseconds: savedItem.positionMs);
         }
       }
+      // Clear recently removed flag only after reading so a freshly removed
+      // entry cannot be resumed, while new playback can re-qualify normally.
+      repo.clearRecentlyRemoved(key);
     } catch (e) {
       debugPrint('PlayerPage: Failed to load saved resume position: $e');
     }
@@ -528,6 +547,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         if (pos != null && pos > _lastObservedPosition) {
           if (_controller.videoPlayerController?.value.isPlaying == true) {
             _hasPlaybackStartedForCurrentSource = true;
+            _streamResolutionNotifier?.resetFallbackAttempts();
           }
           _lastObservedPosition = pos;
           _lastValidPlaybackPosition = pos;
@@ -546,12 +566,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
         _logPlaybackSnapshot('EXCEPTION', force: true);
 
-        // Discard stale exceptions during source transitions or if a fallback is already running
-        if (!_isTransitioningSource && !_isFallbackInProgress) {
+        // Discard if this failure was already handled for the current session token
+        if (_lastHandledFailureToken == _playbackSessionToken) {
+          debugPrint(
+            '[SPARROW_DIAG] EXCEPTION_ALREADY_HANDLED_FOR_SESSION | '
+            'session=$_playbackSessionToken',
+          );
+          break;
+        }
+
+        if (!_isFallbackInProgress) {
+          _lastHandledFailureToken = _playbackSessionToken;
+          _isTransitioningSource = false;
           _triggerAutomaticFallback(_activeSource);
         } else {
           debugPrint(
-            '[SPARROW_DIAG] EXCEPTION_IGNORED_DURING_TRANSITION | '
+            '[SPARROW_DIAG] EXCEPTION_IGNORED_FALLBACK_IN_PROGRESS | '
             'transitioning=$_isTransitioningSource | '
             'fallbackInProgress=$_isFallbackInProgress',
           );
@@ -589,7 +619,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           onSourceReady: (source, startAt) {
             if (!mounted) return;
             _hasStartedFirstSource = true;
-            _playSource(source, startAt: startAt);
+            unawaited(
+              _playSource(source, startAt: startAt).catchError((e, s) {
+                debugPrint(
+                  '[SPARROW_DIAG] UNCAUGHT_INITIAL_PLAY_SOURCE_ERROR: $e\n$s',
+                );
+              }),
+            );
           },
         );
   }
@@ -654,7 +690,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         '[SPARROW_DIAG] SOURCE_SETUP_COMPLETE | '
         'session=$currentToken | '
         'source=${source.displayName} | '
-        'position=$_captureCurrentPosition()',
+        'position=${_captureCurrentPosition()}',
       );
       if (currentToken != _playbackSessionToken) return;
       _attachVideoPlayerListener();
@@ -685,7 +721,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       if (mounted && currentToken == _playbackSessionToken) {
         _isTransitioningSource = false;
         _isFallbackInProgress = false;
-        _triggerAutomaticFallback(source);
+        if (_lastHandledFailureToken != currentToken) {
+          _lastHandledFailureToken = currentToken;
+          _triggerAutomaticFallback(source);
+        } else {
+          debugPrint(
+            '[SPARROW_DIAG] SETUP_EXCEPTION_ALREADY_HANDLED_BY_LISTENER | '
+            'session=$currentToken',
+          );
+        }
       }
     }
   }
@@ -736,7 +780,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                 return;
               }
               fallbackSourceDelivered = true;
-              _playSource(source, startAt: startAt);
+              unawaited(
+                _playSource(source, startAt: startAt).catchError((e, s) {
+                  debugPrint(
+                    '[SPARROW_DIAG] UNCAUGHT_FALLBACK_PLAY_SOURCE_ERROR: $e\n$s',
+                  );
+                }),
+              );
             },
           );
     } catch (e) {
@@ -789,7 +839,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       return;
                     }
                     manualSourceDelivered = true;
-                    _playSource(source, startAt: startAt);
+                    unawaited(
+                      _playSource(source, startAt: startAt).catchError((e, s) {
+                        debugPrint(
+                          '[SPARROW_DIAG] UNCAUGHT_SERVER_PLAY_SOURCE_ERROR: $e\n$s',
+                        );
+                      }),
+                    );
                   },
                 );
           } catch (e) {
@@ -861,7 +917,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       return;
                     }
                     manualSourceDelivered = true;
-                    _playSource(source, startAt: startAt);
+                    unawaited(
+                      _playSource(source, startAt: startAt).catchError((e, s) {
+                        debugPrint(
+                          '[SPARROW_DIAG] UNCAUGHT_SOURCE_PLAY_SOURCE_ERROR: $e\n$s',
+                        );
+                      }),
+                    );
                   },
                 );
           } finally {
@@ -881,11 +943,34 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     });
   }
 
+  void _removeCompletedMovieFromWatchlist() {
+    if (_context.isTvShow || _hasRemovedCompletedFromWatchlist) return;
+
+    final watchlistRepo =
+        _watchlistRepo ??
+        (mounted ? ref.read(watchlistRepositoryProvider) : null);
+    if (watchlistRepo == null) return;
+
+    final movieId = _context.tmdbId.trim();
+    if (movieId.isEmpty) return;
+
+    _hasRemovedCompletedFromWatchlist = true;
+
+    if (!watchlistRepo.isWatchlisted('movie', movieId)) return;
+
+    if (mounted) {
+      try {
+        unawaited(
+          ref.read(watchlistProvider.notifier).remove('movie', movieId),
+        );
+        return;
+      } catch (_) {}
+    }
+    unawaited(watchlistRepo.removeItem('movie', movieId));
+  }
+
   void _saveCurrentProgress({bool isCompleting = false}) {
     if (_isCompleting) return;
-    if (isCompleting) {
-      _isCompleting = true;
-    }
 
     final vpc = _controller.videoPlayerController;
     if (vpc == null || !vpc.value.initialized) return;
@@ -897,7 +982,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
     if (!isCompleting && posMs <= 0) return;
 
-    final repo = ref.read(continueWatchingRepositoryProvider);
+    final repo =
+        _continueWatchingRepo ??
+        (mounted ? ref.read(continueWatchingRepositoryProvider) : null);
+    if (repo == null) return;
     final item = _context.item;
     final key = ContinueWatchingItem.compositeKey(
       _context.type,
@@ -906,11 +994,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       episode: _context.episode,
     );
 
-    if (isCompleting || repo.isCompleted(posMs, durMs)) {
+    final isGenuineCompletion =
+        !_isTransitioningSource &&
+        !_isFallbackInProgress &&
+        durMs > 0 &&
+        ((isCompleting && posMs > 0) || repo.isCompleted(posMs, durMs));
+
+    if (isGenuineCompletion) {
+      _isCompleting = true;
       repo.removeItem(key);
-      try {
-        ref.read(continueWatchingProvider.notifier).refresh();
-      } catch (_) {}
+      if (mounted) {
+        try {
+          ref.read(continueWatchingProvider.notifier).refresh();
+        } catch (_) {}
+      }
+      _removeCompletedMovieFromWatchlist();
+      return;
+    }
+
+    if (isCompleting || _isTransitioningSource || _isFallbackInProgress) {
       return;
     }
 
@@ -954,7 +1056,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     WidgetsBinding.instance.removeObserver(this);
     _progressSaveTimer?.cancel();
     _seekGraceTimer?.cancel();
-    _saveCurrentProgress();
+    try {
+      _saveCurrentProgress();
+    } catch (e) {
+      debugPrint('[SPARROW_DIAG] Error saving progress on dispose: $e');
+    }
     _removeVideoPlayerListener();
     _restoreOrientation();
     _controlsVisibilitySubscription?.cancel();
@@ -1005,7 +1111,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             Center(
               child: AspectRatio(
                 aspectRatio: _videoAspectRatio ?? _fallbackAspectRatio,
-                child: BetterPlayer(controller: _controller),
+                child: _isTv
+                    ? mui.Theme(
+                        data: mui.Theme.of(context).copyWith(
+                          focusColor: const Color(0xFFFFFFFF).withValues(
+                            alpha: 0.20,
+                          ),
+                        ),
+                        child: BetterPlayer(controller: _controller),
+                      )
+                    : BetterPlayer(controller: _controller),
               ),
             ),
 

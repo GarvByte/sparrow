@@ -386,15 +386,35 @@ class StreamResolutionNotifier extends Notifier<StreamResolutionState> {
     final sessionId = _currentSessionId;
 
     if (server.isReady) {
-      final chosen = server.sources.firstWhere(
+      var chosen = server.sources.firstWhere(
         (s) => !s.isFailed && s.isValidUrl,
-        orElse: () => server.sources.first,
+        orElse: () => server.sources.firstWhere(
+          (s) => s.isValidUrl,
+          orElse: () => server.sources.first,
+        ),
       );
+
+      final chosenIdx = server.sources.indexOf(chosen);
+      if (chosen.isFailed && chosenIdx >= 0) {
+        debugPrint(
+          '[SPARROW_DIAG] RETRYING_PREVIOUSLY_FAILED_SERVER_SOURCE | '
+          'server=${server.name} | '
+          'source=${chosen.displayName} | '
+          'index=$chosenIdx | '
+          'position=$currentPosition',
+        );
+        chosen = chosen.copyWith(isFailed: false);
+        final updatedSources = List<ResolvedSource>.from(server.sources);
+        updatedSources[chosenIdx] = chosen;
+        _updateServerSources(serverIndex, updatedSources,
+            ServerResolutionStatus.ready, sessionId);
+      }
 
       state = state.copyWith(
         selectedServerIndex: serverIndex,
-        selectedSourceIndex: server.sources.indexOf(chosen),
+        selectedSourceIndex: chosenIdx >= 0 ? chosenIdx : 0,
         currentSource: chosen,
+        fallbackAttempts: 0,
         statusMessage: 'Switched to ${server.name}',
         clearError: true,
       );
@@ -427,6 +447,7 @@ class StreamResolutionNotifier extends Notifier<StreamResolutionState> {
           selectedServerIndex: serverIndex,
           selectedSourceIndex: prioritizedSources.indexOf(chosen),
           currentSource: chosen,
+          fallbackAttempts: 0,
           statusMessage: 'Playing from ${server.name}',
           clearError: true,
         );
@@ -487,11 +508,19 @@ class StreamResolutionNotifier extends Notifier<StreamResolutionState> {
     state = state.copyWith(
       selectedSourceIndex: sourceIndex,
       currentSource: chosen,
+      fallbackAttempts: 0,
       statusMessage: 'Switched to ${chosen.displayName}',
       clearError: true,
     );
 
     onSourceReady(chosen, currentPosition);
+  }
+
+  /// Resets the fallback attempts counter (e.g. when playback progresses or user initiates a fresh selection).
+  void resetFallbackAttempts() {
+    if (state.fallbackAttempts > 0) {
+      state = state.copyWith(fallbackAttempts: 0);
+    }
   }
 
   String _classifyError(Object error) {
@@ -660,6 +689,10 @@ class StreamResolutionNotifier extends Notifier<StreamResolutionState> {
       final readyServer = state.servers[otherReadyIdx];
       final candidateSource = readyServer.sources.firstWhere(
         (s) => !s.isFailed && s.isValidUrl,
+        orElse: () => readyServer.sources.firstWhere(
+          (s) => s.isValidUrl,
+          orElse: () => readyServer.sources.first,
+        ),
       );
 
       state = state.copyWith(

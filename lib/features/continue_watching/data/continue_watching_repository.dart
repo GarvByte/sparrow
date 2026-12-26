@@ -42,13 +42,12 @@ class ContinueWatchingRepository {
   /// Retrieves all persisted items, ordered by last update date descending.
   List<ContinueWatchingItem> getAllItems() {
     final box = _activeBox;
-    final List<ContinueWatchingItem> list;
-    if (box != null && box.isOpen) {
-      list = box.values.toList();
-    } else {
-      list = _memoryFallback.values.toList();
-    }
-
+    final rawList = (box != null && box.isOpen)
+        ? box.values.toList()
+        : _memoryFallback.values.toList();
+    final list = rawList
+        .where((item) => !_recentlyRemovedKeys.contains(item.key))
+        .toList();
     list.sort((a, b) => b.lastUpdatedAt.compareTo(a.lastUpdatedAt));
     return list;
   }
@@ -65,11 +64,15 @@ class ContinueWatchingRepository {
 
   /// Looks up a single item by its composite key.
   ContinueWatchingItem? getItem(String key) {
+    final cleanKey = key.trim();
+    if (_recentlyRemovedKeys.contains(cleanKey)) {
+      return null;
+    }
     final box = _activeBox;
     if (box != null && box.isOpen) {
-      return box.get(key);
+      return box.get(cleanKey);
     }
-    return _memoryFallback[key];
+    return _memoryFallback[cleanKey];
   }
 
   /// Looks up saved progress for a specific [PlaybackContext].
@@ -182,18 +185,18 @@ class ContinueWatchingRepository {
 
   /// Removes an item by key and marks it to prevent stale in-flight writes.
   Future<void> removeItem(String key) async {
-    _recentlyRemovedKeys.add(key);
+    final cleanKey = key.trim();
+    _recentlyRemovedKeys.add(cleanKey);
     final box = _activeBox;
     if (box != null && box.isOpen) {
-      await box.delete(key);
-    } else {
-      _memoryFallback.remove(key);
+      await box.delete(cleanKey);
     }
+    _memoryFallback.remove(cleanKey);
   }
 
   /// Clears recently removed marker when a brand new playback session starts.
   void clearRecentlyRemoved(String key) {
-    _recentlyRemovedKeys.remove(key);
+    _recentlyRemovedKeys.remove(key.trim());
   }
 
   /// Clears all entries from storage.

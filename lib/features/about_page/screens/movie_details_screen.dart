@@ -9,6 +9,7 @@ import 'package:sparrow/features/about_page/providers/movie_details_provider.dar
 import 'package:sparrow/features/about_page/widgets/movie_cast_section.dart';
 import 'package:sparrow/features/about_page/widgets/movie_info_matrix.dart';
 import 'package:sparrow/features/about_page/widgets/similar_movies_section.dart';
+import 'package:sparrow/features/continue_watching/data/continue_watching_item.dart';
 import 'package:sparrow/features/continue_watching/providers/continue_watching_provider.dart';
 import 'package:sparrow/features/player/models/playback_context.dart';
 import 'package:sparrow/features/player/providers/stream_resolution_provider.dart';
@@ -562,7 +563,10 @@ class _MovieDetailsScreenState extends ConsumerState<MovieDetailsScreen> {
                           label: Text(
                             ref.watch(
                                   hasPlaybackProgressProvider(
-                                    'movie_${item.id}',
+                                    ContinueWatchingItem.compositeKey(
+                                      'movie',
+                                      item.id,
+                                    ),
                                   ),
                                 )
                                 ? 'Resume'
@@ -1027,7 +1031,9 @@ class _MovieDetailsScreenState extends ConsumerState<MovieDetailsScreen> {
     MovieDetailInfo info,
   ) {
     final hasProgress = ref.watch(
-      hasPlaybackProgressProvider('movie_${item.id}'),
+      hasPlaybackProgressProvider(
+        ContinueWatchingItem.compositeKey('movie', item.id),
+      ),
     );
     return ElevatedButton.icon(
       onPressed: () => _openPlayer(context, item, info),

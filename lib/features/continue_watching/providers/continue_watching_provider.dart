@@ -85,8 +85,9 @@ final tvContinueWatchingProvider = Provider<List<ContinueWatchingItem>>((ref) {
 /// Re-evaluates instantly when [continueWatchingProvider] mutates.
 final hasPlaybackProgressProvider =
     Provider.family<bool, String>((ref, key) {
+  final cleanKey = key.trim();
   final items = ref.watch(continueWatchingProvider);
-  return items.any((item) => item.key == key && item.positionMs > 0);
+  return items.any((item) => item.key == cleanKey && item.positionMs > 0);
 });
 
 /// Family provider checking if a [PlaybackContext] has saved progress.

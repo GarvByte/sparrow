@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import '../../../shared/api.dart';
 import '../models/playback_context.dart';
 import '../models/resolved_source.dart';
 import '../models/server_item.dart';
@@ -76,6 +77,17 @@ class NxshaApiService {
     KeyConfig configSnapshot, {
     required Duration timeout,
   }) async {
+    final matchesDefaultV8 =
+        configSnapshot.key.trim().toLowerCase() == ApiConfig.defaultKey;
+    debugPrint(
+      '[NXSHA] fetchServers START | tmdbId=${context.tmdbId} | '
+      'imdbId=${context.imdbId} | type=${context.type} | '
+      'season=${context.season} | episode=${context.episode} | '
+      'keyVersion=${configSnapshot.version} | '
+      'keyLen=${configSnapshot.key.trim().length} | '
+      'matchesDefaultV8=$matchesDefaultV8',
+    );
+
     final qValue = NxshaCipher.buildPayload(
       tmdbId: context.tmdbId,
       imdbId: context.imdbId,
@@ -87,21 +99,33 @@ class NxshaApiService {
     );
 
     if (qValue.isEmpty) {
+      debugPrint('[NXSHA] fetchServers ERROR: generated q payload is empty');
       throw const FormatException('Failed to generate encoded query payload.');
     }
 
     final uri = Uri.parse('$_baseUrl/servers?q=$qValue');
+    debugPrint('[NXSHA] fetchServers URL: $uri');
 
     final http.Response response;
     try {
       response = await _client.get(uri, headers: _headers).timeout(timeout);
     } on TimeoutException {
+      debugPrint('[NXSHA] fetchServers TIMEOUT after ${timeout.inSeconds}s');
       throw TimeoutException('Connection timed out while fetching server list.');
     } catch (e) {
+      debugPrint('[NXSHA] fetchServers NETWORK ERROR: $e');
       throw Exception('Network error while requesting server list: $e');
     }
 
+    debugPrint(
+      '[NXSHA] fetchServers HTTP ${response.statusCode} ${response.reasonPhrase ?? ''} | bodyLen=${response.body.length}',
+    );
+
     if (response.statusCode != 200) {
+      final preview = response.body.length > 500
+          ? '${response.body.substring(0, 500)}...'
+          : response.body;
+      debugPrint('[NXSHA] fetchServers ERROR BODY: $preview');
       throw http.ClientException(
         'Server list API returned HTTP ${response.statusCode}: ${response.reasonPhrase ?? ''}',
         uri,
@@ -112,17 +136,29 @@ class NxshaApiService {
     try {
       bodyJson = jsonDecode(response.body);
     } catch (e) {
+      final preview = response.body.length > 300
+          ? '${response.body.substring(0, 300)}...'
+          : response.body;
+      debugPrint('[NXSHA] fetchServers MALFORMED JSON: $e | body=$preview');
       throw const FormatException('Malformed JSON response from server API.');
     }
 
     if (bodyJson is! Map) {
+      debugPrint('[NXSHA] fetchServers INVALID JSON TYPE: ${bodyJson.runtimeType}');
       throw const FormatException('Invalid JSON format: expected Map.');
     }
 
     final String? responseHash = bodyJson['_hash'] ?? bodyJson['hash'];
     if (responseHash == null || responseHash.isEmpty) {
+      debugPrint('[NXSHA] fetchServers MISSING _hash | keys=${bodyJson.keys.toList()}');
       throw const FormatException("Missing '_hash' field in server response.");
     }
+
+    final hashPrefix =
+        responseHash.length >= 8 ? responseHash.substring(0, 8) : responseHash;
+    debugPrint(
+      "[NXSHA] fetchServers _hash received | len=${responseHash.length} | prefix='$hashPrefix'",
+    );
 
     final String decryptedJsonStr;
     try {
@@ -131,6 +167,7 @@ class NxshaApiService {
         key: configSnapshot.key,
       );
     } catch (e) {
+      debugPrint('[NXSHA] fetchServers DECRYPT ERROR: $e');
       if (e is CryptoDecodingException) {
         rethrow;
       }
@@ -143,17 +180,26 @@ class NxshaApiService {
     try {
       parsedData = jsonDecode(decryptedJsonStr);
     } catch (e) {
+      debugPrint(
+        '[NXSHA] fetchServers DECRYPTED JSON PARSE ERROR (len=${decryptedJsonStr.length}): $e',
+      );
       throw FormatException(
         'Decrypted data (len=${decryptedJsonStr.length}) is not valid JSON: $e',
       );
     }
 
     if (parsedData is! Map) {
+      debugPrint(
+        '[NXSHA] fetchServers DECRYPTED DATA NOT MAP: ${parsedData.runtimeType}',
+      );
       throw const FormatException('Decrypted JSON is not a Map.');
     }
 
     final rawList = parsedData['servers'] ?? parsedData['data'];
     if (rawList is! List) {
+      debugPrint(
+        '[NXSHA] fetchServers NO SERVER LIST | keys=${parsedData.keys.toList()}',
+      );
       return [];
     }
 
@@ -169,6 +215,9 @@ class NxshaApiService {
       }
     }
 
+    debugPrint(
+      '[NXSHA] fetchServers SUCCESS | total=${rawList.length} | webSupported=${servers.length}',
+    );
     return servers;
   }
 
@@ -229,6 +278,17 @@ class NxshaApiService {
     KeyConfig configSnapshot, {
     required Duration timeout,
   }) async {
+    final matchesDefaultV8 =
+        configSnapshot.key.trim().toLowerCase() == ApiConfig.defaultKey;
+    debugPrint(
+      '[NXSHA] fetchSources START | provider=$cleanProvider | '
+      'tmdbId=${context.tmdbId} | imdbId=${context.imdbId} | '
+      'type=${context.type} | season=${context.season} | '
+      'episode=${context.episode} | keyVersion=${configSnapshot.version} | '
+      'keyLen=${configSnapshot.key.trim().length} | '
+      'matchesDefaultV8=$matchesDefaultV8',
+    );
+
     final qValue = NxshaCipher.buildPayload(
       tmdbId: context.tmdbId,
       imdbId: context.imdbId,
@@ -241,21 +301,37 @@ class NxshaApiService {
     );
 
     if (qValue.isEmpty) {
+      debugPrint(
+        '[NXSHA] fetchSources ERROR ($cleanProvider): generated q payload is empty',
+      );
       throw const FormatException('Failed to generate encoded source payload.');
     }
 
     final uri = Uri.parse('$_baseUrl/sources?q=$qValue');
+    debugPrint('[NXSHA] fetchSources URL ($cleanProvider): $uri');
 
     final http.Response response;
     try {
       response = await _client.get(uri, headers: _headers).timeout(timeout);
     } on TimeoutException {
+      debugPrint(
+        '[NXSHA] fetchSources TIMEOUT ($cleanProvider) after ${timeout.inSeconds}s',
+      );
       throw TimeoutException('Source resolution timed out for $cleanProvider.');
     } catch (e) {
+      debugPrint('[NXSHA] fetchSources NETWORK ERROR ($cleanProvider): $e');
       throw Exception('Network error resolving sources for $cleanProvider: $e');
     }
 
+    debugPrint(
+      '[NXSHA] fetchSources HTTP ${response.statusCode} ${response.reasonPhrase ?? ''} ($cleanProvider) | bodyLen=${response.body.length}',
+    );
+
     if (response.statusCode != 200) {
+      final preview = response.body.length > 500
+          ? '${response.body.substring(0, 500)}...'
+          : response.body;
+      debugPrint('[NXSHA] fetchSources ERROR BODY ($cleanProvider): $preview');
       throw http.ClientException(
         'Sources API for $cleanProvider returned HTTP ${response.statusCode}',
         uri,
@@ -266,19 +342,37 @@ class NxshaApiService {
     try {
       bodyJson = jsonDecode(response.body);
     } catch (e) {
+      final preview = response.body.length > 300
+          ? '${response.body.substring(0, 300)}...'
+          : response.body;
+      debugPrint(
+        '[NXSHA] fetchSources MALFORMED JSON ($cleanProvider): $e | body=$preview',
+      );
       throw const FormatException('Malformed JSON response from sources API.');
     }
 
     if (bodyJson is! Map) {
+      debugPrint(
+        '[NXSHA] fetchSources INVALID JSON TYPE ($cleanProvider): ${bodyJson.runtimeType}',
+      );
       throw const FormatException('Invalid JSON format: expected Map.');
     }
 
     final String? responseHash = bodyJson['_hash'] ?? bodyJson['hash'];
     if (responseHash == null || responseHash.isEmpty) {
+      debugPrint(
+        '[NXSHA] fetchSources MISSING _hash ($cleanProvider) | keys=${bodyJson.keys.toList()}',
+      );
       throw FormatException(
         "Missing '_hash' field in source response for $cleanProvider.",
       );
     }
+
+    final hashPrefix =
+        responseHash.length >= 8 ? responseHash.substring(0, 8) : responseHash;
+    debugPrint(
+      "[NXSHA] fetchSources _hash received ($cleanProvider) | len=${responseHash.length} | prefix='$hashPrefix'",
+    );
 
     final String decryptedJsonStr;
     try {
@@ -287,6 +381,7 @@ class NxshaApiService {
         key: configSnapshot.key,
       );
     } catch (e) {
+      debugPrint('[NXSHA] fetchSources DECRYPT ERROR ($cleanProvider): $e');
       if (e is CryptoDecodingException) {
         rethrow;
       }
@@ -299,17 +394,26 @@ class NxshaApiService {
     try {
       parsedData = jsonDecode(decryptedJsonStr);
     } catch (e) {
+      debugPrint(
+        '[NXSHA] fetchSources DECRYPTED JSON PARSE ERROR ($cleanProvider, len=${decryptedJsonStr.length}): $e',
+      );
       throw FormatException(
         'Decrypted sources for $cleanProvider (len=${decryptedJsonStr.length}) is not valid JSON: $e',
       );
     }
 
     if (parsedData is! Map) {
+      debugPrint(
+        '[NXSHA] fetchSources DECRYPTED DATA NOT MAP ($cleanProvider): ${parsedData.runtimeType}',
+      );
       return [];
     }
 
     final rawSources = parsedData['sources'] ?? parsedData['data'];
     if (rawSources is! List) {
+      debugPrint(
+        '[NXSHA] fetchSources NO SOURCE LIST ($cleanProvider) | keys=${parsedData.keys.toList()}',
+      );
       return [];
     }
 
@@ -327,6 +431,9 @@ class NxshaApiService {
       }
     }
 
+    debugPrint(
+      '[NXSHA] fetchSources SUCCESS ($cleanProvider) | total=${rawSources.length} | playable=${sources.length}',
+    );
     return sources;
   }
 }

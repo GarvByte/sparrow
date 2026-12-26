@@ -9,7 +9,7 @@ class ApiConfig {
 
   /// Hardcoded fallback key retained for backward compatibility and offline resilience.
   static const String defaultKey =
-      'f4488ab4da401203d23baa129fc546153898162524635d6776826d0c867ccaa3';
+      '333ca4c8f02e08353734f4788fc0171fbcc07e7500e3e8e630c094a184efa1a0';
 
   /// Initial default version.
   static const int defaultVersion = 1;
